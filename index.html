@@ -48,6 +48,25 @@
   .chip { background: var(--accent-soft); color: var(--ink); border-radius: 999px; padding: 3px 4px 3px 10px; font-size: 13px;
     display: inline-flex; align-items: center; gap: 4px; }
   .chip.region { background: var(--ok-soft); font-weight: 600; }
+  .nations { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+  .nation { border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 999px; padding: 6px 14px;
+    font: inherit; font-size: 14px; cursor: pointer; }
+  .nation span { color: var(--muted); margin-left: 4px; }
+  .nation:hover { border-color: var(--accent); }
+  .nation[aria-pressed="true"] { background: var(--ok-soft); border-color: var(--ok); font-weight: 600; }
+  .nation[aria-pressed="true"]::before { content: "✓ "; color: var(--ok); }
+  .nation:disabled { opacity: .6; cursor: progress; }
+  .combo { position: relative; }
+  .combo-list { position: absolute; z-index: 10; left: 0; right: 0; top: calc(100% + 6px); margin: 0; padding: 6px; list-style: none;
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 30px rgba(0,0,0,.15);
+    max-height: 320px; overflow: auto; }
+  .combo-list[hidden] { display: none; }
+  .combo-list li { display: flex; justify-content: space-between; gap: 10px; padding: 7px 10px; border-radius: 7px; cursor: pointer; }
+  .combo-list li[aria-selected="true"], .combo-list li:hover { background: var(--accent-soft); }
+  .combo-list li.added { color: var(--muted); }
+  .combo-list .kind { color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .combo-list .empty { color: var(--muted); cursor: default; }
+  .combo-list .empty:hover { background: none; }
   .chip button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 15px; line-height: 1; padding: 0 4px; }
   .link { background: none; border: 0; color: var(--accent); cursor: pointer; font: inherit; font-size: 13px; padding: 2px 4px; }
 
@@ -94,8 +113,13 @@
     </div>
 
     <div class="field">
-      <label for="region">Region <span class="hint">(adds every station in it; pick as many as you like)</span></label>
-      <select id="region" disabled><option value="">Loading regions…</option></select>
+      <label for="region">Region or town <span class="hint">(adds every station in it; pick as many as you like)</span></label>
+      <div class="nations" id="nations" role="group" aria-label="Nations"></div>
+      <div class="combo">
+        <input type="text" id="region" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="region-list"
+               autocomplete="off" placeholder="Loading regions…" disabled>
+        <ul class="combo-list" id="region-list" role="listbox" aria-label="Matching regions and towns" hidden></ul>
+      </div>
       <div class="chips" id="region-chips"></div>
     </div>
 
@@ -159,18 +183,18 @@ function renderRegions() {
 }
 
 async function addRegion(key) {
-  if (!key || regions.has(key)) return;
-  const opt = $('region').selectedOptions[0];
-  const name = opt.dataset.name;
-  $('region').disabled = true; opt.textContent = `Loading ${name}…`;
+  const area = AREAS.find(x => x.kind + '/' + x.slug === key);
+  if (!area || regions.has(key) || loadingRegions.has(key)) return;
+  loadingRegions.add(key); renderNations();
+  $('region').placeholder = `Adding ${area.name}…`;
   try {
     const r = await fetch('/api/area/' + key); const d = await r.json();
     if (!r.ok) throw new Error(d.error);
-    regions.set(key, {name, slugs: d.stations});
+    regions.set(key, {name: area.name, slugs: d.stations});
     d.stations.forEach(s => selected.add(s));
     save(); renderRegions(); renderButton(); renderList();
   } catch (e) { showError(e.message); }
-  finally { $('region').disabled = false; renderRegionOptions(); }
+  finally { loadingRegions.delete(key); $('region').placeholder = PLACEHOLDER; renderNations(); }
 }
 
 function removeRegion(key) {
@@ -182,11 +206,60 @@ function removeRegion(key) {
 }
 
 let AREAS = [];
-function renderRegionOptions() {
-  const opt = a => `<option value="${esc(a.kind + '/' + a.slug)}" data-name="${esc(a.name)}" ${regions.has(a.kind + '/' + a.slug) ? 'disabled' : ''}>${esc(a.name)} (${a.count})</option>`;
-  const group = (kind, label) => `<optgroup label="${label}">${AREAS.filter(a => a.kind === kind).sort((x, y) => x.name.localeCompare(y.name)).map(opt).join('')}</optgroup>`;
-  $('region').innerHTML = `<option value="">Add a region or town…</option>` + group('region', 'Regions') + group('city', 'Towns and cities');
+const loadingRegions = new Set();
+const NATIONS = ['england', 'scotland', 'wales', 'northern-ireland'];
+const PLACEHOLDER = 'Type a region or town, e.g. Kent, Yorkshire, Glasgow…';
+
+function renderNations() {
+  $('nations').innerHTML = NATIONS.map(slug => AREAS.find(a => a.kind === 'region' && a.slug === slug)).filter(Boolean).map(a => {
+    const key = 'region/' + a.slug, on = regions.has(key), busy = loadingRegions.has(key);
+    return `<button type="button" class="nation" data-area="${esc(key)}" aria-pressed="${on}" ${busy ? 'disabled' : ''}>${esc(a.name)}<span>${busy ? 'adding…' : a.count}</span></button>`;
+  }).join('');
 }
+
+// ---- type-to-search for regions and towns
+const fold = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+let matches = [], active = -1;
+
+function searchAreas(q) {
+  q = fold(q);
+  if (!q) return [...AREAS].filter(a => a.kind === 'region').sort((x, y) => y.count - x.count).slice(0, 12);
+  return AREAS.map(a => {
+    const n = fold(a.name);
+    const rank = n === q ? 0 : n.startsWith(q) ? 1 : n.split(' ').some(w => w.startsWith(q)) ? 2 : n.includes(q) ? 3 : 9;
+    return {a, rank};
+  }).filter(x => x.rank < 9)
+    .sort((x, y) => x.rank - y.rank || (x.a.kind === 'region' ? 0 : 1) - (y.a.kind === 'region' ? 0 : 1) || y.a.count - x.a.count)
+    .slice(0, 15).map(x => x.a);
+}
+
+function renderCombo() {
+  const list = $('region-list');
+  matches = searchAreas($('region').value);
+  if (active >= matches.length) active = matches.length - 1;
+  list.innerHTML = matches.length ? matches.map((a, i) => {
+    const key = a.kind + '/' + a.slug, added = regions.has(key);
+    return `<li role="option" id="opt-${i}" data-i="${i}" aria-selected="${i === active}" class="${added ? 'added' : ''}">` +
+      `<span>${esc(a.name)}${added ? ' ✓' : ''}</span><span class="kind">${a.kind === 'city' ? 'town' : 'region'} · ${a.count} station${a.count > 1 ? 's' : ''}</span></li>`;
+  }).join('') : '<li class="empty">No region or town matches. Try a county or a nearby city.</li>';
+  $('region').setAttribute('aria-activedescendant', active >= 0 ? 'opt-' + active : '');
+  const cur = list.querySelector('[aria-selected="true"]'); if (cur) cur.scrollIntoView({block: 'nearest'});
+}
+
+function openCombo(open) {
+  $('region-list').hidden = !open;
+  $('region').setAttribute('aria-expanded', open);
+  if (open) renderCombo();
+}
+
+function pickMatch(i) {
+  const a = matches[i]; if (!a) return;
+  const key = a.kind + '/' + a.slug;
+  regions.has(key) ? removeRegion(key) : addRegion(key);
+  $('region').value = ''; active = -1; openCombo(false);
+}
+
+function renderRegionOptions() { renderNations(); if (!$('region-list').hidden) renderCombo(); }
 
 function renderButton() {
   const n = selected.size;
@@ -243,7 +316,19 @@ $('dd-list').onchange = e => {
 };
 $('dd-all-shown').onclick = () => { shown().forEach(s => selected.add(s.slug)); save(); renderButton(); renderList(); };
 $('dd-clear').onclick = () => { selected.clear(); regions.clear(); save(); renderRegions(); renderRegionOptions(); renderButton(); renderList(); };
-$('region').onchange = e => addRegion(e.target.value);
+$('region').addEventListener('input', () => { active = $('region').value.trim() ? 0 : -1; openCombo(true); });
+$('region').addEventListener('focus', () => openCombo(true));
+$('region').addEventListener('blur', () => openCombo(false));  // list clicks use mousedown + preventDefault, so they don't blur
+$('region').addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault(); openCombo(true);
+    active = Math.max(0, Math.min(matches.length - 1, active + (e.key === 'ArrowDown' ? 1 : -1))); renderCombo();
+  } else if (e.key === 'Enter') {
+    e.preventDefault(); if (!$('region-list').hidden) pickMatch(active >= 0 ? active : 0);
+  } else if (e.key === 'Escape') { openCombo(false); }
+});
+$('region-list').addEventListener('mousedown', e => { e.preventDefault(); const li = e.target.closest('li[data-i]'); if (li) pickMatch(+li.dataset.i); });
+$('nations').onclick = e => { const b = e.target.closest('[data-area]'); if (!b) return; regions.has(b.dataset.area) ? removeRegion(b.dataset.area) : addRegion(b.dataset.area); };
 $('region-chips').onclick = e => { const k = e.target.dataset.rmRegion; if (k) removeRegion(k); };
 $('chips').onclick = e => {
   if ('toggleChips' in e.target.dataset) { showAllChips = !showAllChips; return renderButton(); }
@@ -262,12 +347,12 @@ async function init() {
     selected = new Set([...selected].filter(s => known.has(s)));
     AREAS = d.areas || [];
     renderRegionOptions(); renderRegions();
-    $('region').disabled = false;
+    $('region').disabled = false; $('region').placeholder = PLACEHOLDER;
     // regions set in config.json (first visit only)
     if (!localStorage.getItem('sc.regions') && d.defaults.regions) {
       for (const w of d.defaults.regions) {
         const a = AREAS.find(a => a.slug === w || a.name.toLowerCase() === String(w).toLowerCase());
-        if (a) { $('region').value = a.kind + '/' + a.slug; await addRegion($('region').value); }
+        if (a) await addRegion(a.kind + '/' + a.slug);
       }
     }
     $('title').value = localStorage.getItem('sc.title') ?? d.defaults.title ?? '';

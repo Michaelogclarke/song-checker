@@ -13,8 +13,9 @@ python3 song_checker.py serve
 
 A page opens at http://localhost:8000. Enter the song title (and artist), then choose where to look:
 
-- **Region**: pick a region (Kent, Scotland, Greater London…) or a town to add all of its
-  stations. You can add several regions and remove them again.
+- **Region or town**: tap England, Scotland, Wales or Northern Ireland, or type to search
+  99 regions and 185 towns (Kent, Yorkshire, Glasgow…). Each one adds all of its stations;
+  add as many as you like and remove them again with ×.
 - **Stations**: add or remove single stations, with a search box.
 
 Choose how far back to search and press **Check**. Your choices are saved for next time.
