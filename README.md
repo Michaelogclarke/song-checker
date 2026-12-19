@@ -11,12 +11,20 @@ You only need Python 3. Nothing to install.
 python3 song_checker.py serve
 ```
 
-A page opens at http://localhost:8000. Enter the song title (and artist), pick stations from the
-dropdown, choose how far back to search, and press **Check**. Your choices are saved for next time.
+A page opens at http://localhost:8000. Enter the song title (and artist), then choose where to look:
+
+- **Region**: pick a region (Kent, Scotland, Greater London…) or a town to add all of its
+  stations. You can add several regions and remove them again.
+- **Stations**: add or remove single stations, with a search box.
+
+Choose how far back to search and press **Check**. Your choices are saved for next time.
 
 - **Right now only** works with every station and takes about 5 seconds.
-- **History** (today, 2 days or 7 days) searches each chosen station's history.
-  A handful of stations over 7 days takes about 10 seconds. Up to 60 stations can be picked.
+- **History** (today, 2 days or 7 days) searches each chosen station's history. The page shows
+  how long it will take before you start, then a live countdown with a progress bar.
+  A search can be up to about 3 minutes long, for example about 210 stations over 7 days, or
+  every station for today only. Hosts can change the limit with `MAX_HISTORY_PAGES`
+  (default 1500 pages).
 
 ## Hosting on Render
 
@@ -45,20 +53,24 @@ python3 song_checker.py now --title "Song Title" --artist "Artist"
 # Last 7 days on chosen stations (slugs or parts of names, comma-separated)
 python3 song_checker.py history --title "Song Title" --stations "capital london,heart,q radio" --days 7
 
+# Last 7 days on every station in some regions or towns
+python3 song_checker.py history --title "Song Title" --region "kent,glasgow" --days 7
+
 # Every station's history (about 15–20 minutes for 7 days)
 python3 song_checker.py history --title "Song Title" --days 7 --csv plays.csv
 
 # Keep checking every 3 minutes and log each play to plays.csv
 python3 song_checker.py watch --title "Song Title" --artist "Artist"
 
-# List all stations and their slugs
+# List all stations, or all regions and towns
 python3 song_checker.py stations
+python3 song_checker.py regions
 ```
 
 To avoid typing the song every time, create `config.json` next to the script:
 
 ```json
-{ "title": "Song Title", "artist": "Artist", "stations": ["capital-london", "heart-london"] }
+{ "title": "Song Title", "artist": "Artist", "regions": ["kent"], "stations": ["capital-london"] }
 ```
 
 ## Limits

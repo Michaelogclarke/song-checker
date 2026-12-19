@@ -10,10 +10,12 @@ Commands:
   watch    Keep scanning every few minutes and log every new play to a CSV.
   serve    Open a web page with a station dropdown (easiest way to use it).
   stations List every station and its slug.
+  regions  List regions and towns for --region.
 
 Examples:
   python3 song_checker.py serve
   python3 song_checker.py history --title "Song" --stations "capital,heart london" --days 7
+  python3 song_checker.py history --title "Song" --region "kent,sussex" --days 7
   python3 song_checker.py now --title "Song Title" --artist "Artist Name"
   python3 song_checker.py history --title "Song Title" --days 7
   python3 song_checker.py watch --title "Song Title" --interval 5
@@ -73,9 +75,56 @@ def retry(fn, *args, attempts: int = 3):
 
 # ---------------------------------------------------------------- stations
 
+AREA_KINDS = ("region", "city")  # the site's groupings we offer as "regions"
+
+
+def load_catalogue() -> tuple[dict[str, str], list[dict]]:
+    """Return ({slug: station name}, [regions and towns]) from the radio-biz.uk homepage."""
+    page = retry(http_get, BASE + "/")
+    return parse_stations(page), parse_areas(page)
+
+
+def parse_areas(page: str) -> list[dict]:
+    """Regions (e.g. Kent, Scotland) and towns/cities, with how many stations each has."""
+    areas, seen = [], set()
+    pattern = (r'data-facet-taxonomy="(%s)" data-facet-slug="([^"]+)"[^>]*>([^<]+)<span>(\d+)'
+               % "|".join(AREA_KINDS))
+    for kind, slug, name, count in re.findall(pattern, page):
+        if (kind, slug) not in seen:
+            seen.add((kind, slug))
+            areas.append({"kind": kind, "slug": slug, "name": html.unescape(name).strip(), "count": int(count)})
+    return areas
+
+
+def area_stations(kind: str, slug: str) -> list[str]:
+    """Every station slug in one region or town, using the site's own catalogue API (30 per page)."""
+    if kind not in AREA_KINDS or not re.fullmatch(r"[a-z0-9-]+", slug):
+        raise ValueError("Unknown region.")
+    found: list[str] = []
+    offset, total = 0, None
+    while total is None or offset < total:
+        data = retry(http_post_json, BASE + "/api.php?action=catalog",
+                     {"path": f"/{kind}/{slug}/", "facets": "", "offset": offset, "limit": 30,
+                      "city": "", "query": "", "slugs": None})
+        if not data.get("ok"):
+            raise ValueError(data.get("message") or "radio-biz.uk didn't return that region.")
+        page_slugs = list(dict.fromkeys(re.findall(r'data-slug="([^"]+)"', data.get("html") or "")))
+        total = int(data.get("total") or 0)
+        if not page_slugs:
+            break
+        found.extend(s for s in page_slugs if s not in found)
+        offset += len(page_slugs)
+        if offset > 3000:  # safety stop
+            break
+    return found
+
+
 def load_stations() -> dict[str, str]:
     """Return {slug: station name} from the station catalogue on the homepage."""
-    page = retry(http_get, BASE + "/")
+    return parse_stations(retry(http_get, BASE + "/"))
+
+
+def parse_stations(page: str) -> dict[str, str]:
     stations: dict[str, str] = {}
     for m in re.finditer(r'\{"slug":"([^"]+)","name":"((?:[^"\\]|\\.)*)"', page):
         slug = m.group(1)
@@ -193,7 +242,9 @@ def eta(seconds: float) -> str:
     return f"{seconds} seconds" if seconds < 90 else f"{round(seconds / 60)} minutes"
 
 
-def search_history(matcher, stations, slugs, n_days, workers=6, progress=False) -> list[dict]:
+def search_history(matcher, stations, slugs, n_days, workers=6, progress=False,
+                   on_progress=None) -> list[dict]:
+    """Search play history. on_progress(done, total, plays_found) is called after each page."""
     today = datetime.now(timezone.utc).date()
     days = [(today - timedelta(days=i)).isoformat() for i in range(max(1, min(n_days, 8)))]
     jobs = [(s, d) for s in slugs for d in days]
@@ -202,6 +253,9 @@ def search_history(matcher, stations, slugs, n_days, workers=6, progress=False) 
               f"(about {eta(len(jobs) / workers)})…", flush=True)
     hits: list[dict] = []
     done = 0
+    started = time.time()
+    if on_progress:
+        on_progress(0, len(jobs), 0)
 
     def work(job):
         slug, day = job
@@ -217,14 +271,17 @@ def search_history(matcher, stations, slugs, n_days, workers=6, progress=False) 
                 if matcher(text):
                     hits.append({"played_at_utc": when, "station": stations.get(slug, slug),
                                  "slug": slug, "now_playing": text, "link": station_url(slug)})
+            if on_progress:
+                on_progress(done, len(jobs), len(hits))
             if progress and (done % 50 == 0 or done == len(jobs)):
                 pct = 100 * done // len(jobs)
+                left = (time.time() - started) / done * (len(jobs) - done)
+                left_txt = f", about {eta(left)} left" if done < len(jobs) else ""
+                line = f"{pct}% ({done}/{len(jobs)} pages), {len(hits)} plays found{left_txt}"
                 if sys.stderr.isatty():
-                    print(f"\r  {pct}% ({done}/{len(jobs)} pages), {len(hits)} plays found",
-                          end="", file=sys.stderr, flush=True)
+                    print(f"\r  {line}\033[K", end="", file=sys.stderr, flush=True)
                 elif done % 500 == 0 or done == len(jobs):
-                    print(f"  {pct}% ({done}/{len(jobs)} pages), {len(hits)} plays found",
-                          file=sys.stderr, flush=True)
+                    print(f"  {line}", file=sys.stderr, flush=True)
     if progress and sys.stderr.isatty():
         print(file=sys.stderr)
     # de-duplicate (same station+time can appear on adjacent day pages)
@@ -232,12 +289,21 @@ def search_history(matcher, stations, slugs, n_days, workers=6, progress=False) 
     return sorted(uniq.values(), key=lambda h: h["played_at_utc"], reverse=True)
 
 
-def pick_stations(args, stations) -> dict[str, str]:
-    """Narrow the station list with --stations (slugs or parts of names, comma-separated)."""
-    if not getattr(args, "stations", None):
+def pick_stations(args, stations, areas=None) -> dict[str, str]:
+    """Narrow the station list with --stations and/or --region (comma-separated)."""
+    if not getattr(args, "stations", None) and not getattr(args, "region", None):
         return stations
-    wanted = [w.strip() for w in args.stations.split(",") if w.strip()]
     chosen = {}
+    for w in [w.strip() for w in (getattr(args, "region", None) or "").split(",") if w.strip()]:
+        area = next((a for a in areas or [] if a["slug"] == w or norm(a["name"]) == norm(w)), None) or \
+               next((a for a in areas or [] if norm(w) in norm(a["name"])), None)
+        if not area:
+            print(f"warning: no region or town matches '{w}' (run `regions` to list them)", file=sys.stderr)
+            continue
+        slugs = area_stations(area["kind"], area["slug"])
+        print(f"{area['name']}: {len(slugs)} stations", file=sys.stderr)
+        chosen.update({s: stations.get(s, s) for s in slugs})
+    wanted = [w.strip() for w in (getattr(args, "stations", None) or "").split(",") if w.strip()]
     for w in wanted:
         found = {s: n for s, n in stations.items() if s == w} or \
                 {s: n for s, n in stations.items() if norm(w) in norm(n)}
@@ -245,8 +311,16 @@ def pick_stations(args, stations) -> dict[str, str]:
             print(f"warning: no station matches '{w}'", file=sys.stderr)
         chosen.update(found)
     if not chosen:
-        sys.exit("None of the --stations matched. Run `python3 song_checker.py stations` to list them.")
+        sys.exit("No stations matched. Run `python3 song_checker.py stations` or `regions` to list them.")
     return chosen
+
+
+def cmd_regions(args, matcher, areas) -> int:
+    for kind, label in (("region", "Regions"), ("city", "Towns and cities")):
+        print(f"\n{label}:")
+        for a in sorted((a for a in areas if a["kind"] == kind), key=lambda a: a["name"].lower()):
+            print(f"  {a['slug']:32} {a['name']} ({a['count']})")
+    return 0
 
 
 def cmd_stations(args, matcher, stations) -> int:
@@ -314,12 +388,16 @@ def main() -> int:
     p = argparse.ArgumentParser(description="Check if a song is being played on UK radio (via radio-biz.uk).")
     p.add_argument("--title", default=cfg.get("title"), help="song title (or set it in config.json)")
     p.add_argument("--artist", default=cfg.get("artist"), help="artist name (optional, makes matching stricter)")
+    p.add_argument("--region", default=",".join(cfg.get("regions") or []) or None,
+                   help="only check stations in these regions or towns (comma-separated), e.g. \"kent,glasgow\"")
     p.add_argument("--stations", default=",".join(cfg.get("stations") or []) or None,
                    help="only check these stations (comma-separated slugs or name parts)")
     # let --title/--artist go before or after the command
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--title", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     common.add_argument("--artist", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    common.add_argument("--region", default=argparse.SUPPRESS,
+                        help="only stations in these regions or towns, e.g. \"kent,glasgow\"")
     common.add_argument("--stations", default=argparse.SUPPRESS,
                         help="only these stations: comma-separated slugs or name parts, e.g. \"capital,heart london\"")
     sub = p.add_subparsers(dest="cmd")
@@ -334,6 +412,7 @@ def main() -> int:
     w.add_argument("--interval", type=float, default=3, help="minutes between checks (default 3)")
     w.add_argument("--csv", default="plays.csv", help="log file (default plays.csv)")
     sub.add_parser("stations", help="list every station and its slug")
+    sub.add_parser("regions", help="list regions and towns you can use with --region")
     sv = sub.add_parser("serve", help="open the web page with a station dropdown")
     sv.add_argument("--port", type=int, default=8000)
     sv.add_argument("--no-browser", action="store_true", help="don't open a browser tab")
@@ -342,13 +421,16 @@ def main() -> int:
 
     if args.cmd == "stations":
         return cmd_stations(args, None, load_stations())
+    if args.cmd == "regions":
+        return cmd_regions(args, None, load_catalogue()[1])
     if args.cmd == "serve":
         from web import serve
         return serve(args, cfg)
     if not args.title:
         p.error("give --title \"Song Title\" (and ideally --artist), or put them in config.json")
     matcher = Matcher(args.title, args.artist)
-    stations = pick_stations(args, load_stations())
+    all_stations, areas = load_catalogue()
+    stations = pick_stations(args, all_stations, areas)
 
     cmd = args.cmd or "now"
     try:

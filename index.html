@@ -27,6 +27,8 @@
     background: var(--bg); color: var(--ink); font: inherit; }
   input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .field { margin-bottom: 14px; }
+  .estimate { font-size: 13px; margin: 6px 0 0; min-height: 1.5em; }
+  .estimate.too-big { color: var(--accent); font-weight: 600; }
 
   /* station dropdown */
   .dd { position: relative; }
@@ -45,6 +47,7 @@
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
   .chip { background: var(--accent-soft); color: var(--ink); border-radius: 999px; padding: 3px 4px 3px 10px; font-size: 13px;
     display: inline-flex; align-items: center; gap: 4px; }
+  .chip.region { background: var(--ok-soft); font-weight: 600; }
   .chip button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 15px; line-height: 1; padding: 0 4px; }
   .link { background: none; border: 0; color: var(--accent); cursor: pointer; font: inherit; font-size: 13px; padding: 2px 4px; }
 
@@ -53,6 +56,13 @@
   .go:disabled { opacity: .6; cursor: progress; }
 
   .status { color: var(--muted); margin: 0 0 12px; }
+  .progress { padding: 4px 0; }
+  .countdown { font-size: 40px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .countdown small { font-size: 15px; font-weight: 500; color: var(--muted); letter-spacing: 0; margin-left: 6px; }
+  .bar { height: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 999px; overflow: hidden; margin: 14px 0 10px; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); border-radius: 999px; transition: width .4s ease; }
+  .progress-meta { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; color: var(--muted); font-size: 14px; }
+  .progress-meta strong { color: var(--ok); }
   .error { color: var(--accent); font-weight: 600; }
   .banner { border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; font-weight: 600; }
   .banner.yes { background: var(--ok-soft); color: var(--ok); }
@@ -84,7 +94,13 @@
     </div>
 
     <div class="field">
-      <label id="st-label">Stations <span class="hint">(pick a few for a fast history search)</span></label>
+      <label for="region">Region <span class="hint">(adds every station in it; pick as many as you like)</span></label>
+      <select id="region" disabled><option value="">Loading regions…</option></select>
+      <div class="chips" id="region-chips"></div>
+    </div>
+
+    <div class="field">
+      <label id="st-label">Stations <span class="hint">(fewer stations = faster history search)</span></label>
       <div class="dd" id="dd">
         <button type="button" class="dd-btn" id="dd-btn" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="st-label dd-btn">Loading stations…</button>
         <div class="dd-panel" id="dd-panel" hidden>
@@ -108,6 +124,7 @@
         <option value="2">Right now + last 2 days</option>
         <option value="7" selected>Right now + last 7 days</option>
       </select>
+      <p class="estimate muted" id="estimate" aria-live="polite"></p>
     </div>
 
     <button class="go" id="go" type="submit">Check</button>
@@ -120,21 +137,78 @@
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let ALL = [];
+const mmss = s => { s = Math.max(0, Math.ceil(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+let showAllChips = false;
+let MAX_PAGES = 1500, SECS_PER_PAGE = 0.14;
 let selected = new Set(JSON.parse(localStorage.getItem('sc.stations') || '[]'));
 
 function fmt(v) {
   const d = typeof v === 'number' ? new Date(v * 1000) : new Date(v);
   return isNaN(d) ? String(v) : d.toLocaleString(undefined, {weekday:'short', day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'});
 }
-function save() { localStorage.setItem('sc.stations', JSON.stringify([...selected])); }
+// Regions picked: "kind/slug" -> {name, slugs}
+let regions = new Map(JSON.parse(localStorage.getItem('sc.regions') || '[]'));
+function save() {
+  localStorage.setItem('sc.stations', JSON.stringify([...selected]));
+  localStorage.setItem('sc.regions', JSON.stringify([...regions]));
+}
+
+function renderRegions() {
+  $('region-chips').innerHTML = [...regions].map(([key, r]) =>
+    `<span class="chip region">${esc(r.name)} · ${r.slugs.length}<button type="button" data-rm-region="${esc(key)}" aria-label="Remove ${esc(r.name)}">×</button></span>`).join('');
+}
+
+async function addRegion(key) {
+  if (!key || regions.has(key)) return;
+  const opt = $('region').selectedOptions[0];
+  const name = opt.dataset.name;
+  $('region').disabled = true; opt.textContent = `Loading ${name}…`;
+  try {
+    const r = await fetch('/api/area/' + key); const d = await r.json();
+    if (!r.ok) throw new Error(d.error);
+    regions.set(key, {name, slugs: d.stations});
+    d.stations.forEach(s => selected.add(s));
+    save(); renderRegions(); renderButton(); renderList();
+  } catch (e) { showError(e.message); }
+  finally { $('region').disabled = false; renderRegionOptions(); }
+}
+
+function removeRegion(key) {
+  const r = regions.get(key); if (!r) return;
+  regions.delete(key);
+  const stillCovered = new Set([...regions.values()].flatMap(x => x.slugs));
+  r.slugs.forEach(s => { if (!stillCovered.has(s)) selected.delete(s); });
+  save(); renderRegions(); renderButton(); renderList(); renderRegionOptions();
+}
+
+let AREAS = [];
+function renderRegionOptions() {
+  const opt = a => `<option value="${esc(a.kind + '/' + a.slug)}" data-name="${esc(a.name)}" ${regions.has(a.kind + '/' + a.slug) ? 'disabled' : ''}>${esc(a.name)} (${a.count})</option>`;
+  const group = (kind, label) => `<optgroup label="${label}">${AREAS.filter(a => a.kind === kind).sort((x, y) => x.name.localeCompare(y.name)).map(opt).join('')}</optgroup>`;
+  $('region').innerHTML = `<option value="">Add a region or town…</option>` + group('region', 'Regions') + group('city', 'Towns and cities');
+}
 
 function renderButton() {
   const n = selected.size;
   $('dd-btn').textContent = n === 0 ? `All ${ALL.length} stations (choose some for history search)` :
     n === 1 ? ALL.find(s => selected.has(s.slug))?.name || '1 station' : `${n} stations selected`;
-  $('chips').innerHTML = ALL.filter(s => selected.has(s.slug)).map(s =>
-    `<span class="chip">${esc(s.name)}<button type="button" data-rm="${esc(s.slug)}" aria-label="Remove ${esc(s.name)}">×</button></span>`).join('');
+  const picked = ALL.filter(s => selected.has(s.slug));
+  const shownChips = showAllChips ? picked : picked.slice(0, 12);
+  $('chips').innerHTML = shownChips.map(s =>
+    `<span class="chip">${esc(s.name)}<button type="button" data-rm="${esc(s.slug)}" aria-label="Remove ${esc(s.name)}">×</button></span>`).join('') +
+    (picked.length > 12 ? `<button type="button" class="link" data-toggle-chips>${showAllChips ? 'Show fewer' : `+${picked.length - 12} more`}</button>` : '');
   $('dd-count').textContent = n ? `${n} selected` : '';
+  renderEstimate();
+}
+
+function renderEstimate() {
+  const days = +$('days').value, n = selected.size || ALL.length, el = $('estimate');
+  if (!ALL.length) return;
+  const pages = n * days;
+  el.classList.toggle('too-big', pages > MAX_PAGES);
+  el.textContent = days === 0 ? `${n} station${n > 1 ? 's' : ''}: a few seconds.` :
+    pages > MAX_PAGES ? `Too big: ${n} stations × ${days} days. Pick up to ${Math.floor(MAX_PAGES / days)} stations, or fewer days.` :
+    `${n} station${n > 1 ? 's' : ''} × ${days} day${days > 1 ? 's' : ''}: about ${mmss(pages * SECS_PER_PAGE + 3)} to search.`;
 }
 
 function shown() {
@@ -161,14 +235,19 @@ $('dd-btn').onclick = () => openDD($('dd-panel').hidden);
 document.addEventListener('click', e => { if (!$('dd').contains(e.target)) openDD(false); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') openDD(false); });
 $('dd-search').oninput = renderList;
+$('days').onchange = renderEstimate;
 $('dd-list').onchange = e => {
   const cb = e.target; if (!cb.value) return;
   cb.checked ? selected.add(cb.value) : selected.delete(cb.value);
   save(); renderButton();
 };
 $('dd-all-shown').onclick = () => { shown().forEach(s => selected.add(s.slug)); save(); renderButton(); renderList(); };
-$('dd-clear').onclick = () => { selected.clear(); save(); renderButton(); renderList(); };
-$('chips').onclick = e => { const s = e.target.dataset.rm; if (s) { selected.delete(s); save(); renderButton(); renderList(); } };
+$('dd-clear').onclick = () => { selected.clear(); regions.clear(); save(); renderRegions(); renderRegionOptions(); renderButton(); renderList(); };
+$('region').onchange = e => addRegion(e.target.value);
+$('region-chips').onclick = e => { const k = e.target.dataset.rmRegion; if (k) removeRegion(k); };
+$('chips').onclick = e => {
+  if ('toggleChips' in e.target.dataset) { showAllChips = !showAllChips; return renderButton(); }
+  const s = e.target.dataset.rm; if (s) { selected.delete(s); save(); renderButton(); renderList(); } };
 ['title', 'artist'].forEach(k => $(k).addEventListener('input', () => localStorage.setItem('sc.' + k, $(k).value)));
 
 async function init() {
@@ -176,9 +255,21 @@ async function init() {
     const r = await fetch('/api/stations'); const d = await r.json();
     if (!r.ok) throw new Error(d.error);
     ALL = d.stations;
+    MAX_PAGES = d.max_pages || MAX_PAGES;
+    SECS_PER_PAGE = d.seconds_per_page || SECS_PER_PAGE;
     const known = new Set(ALL.map(s => s.slug));
     if (!localStorage.getItem('sc.stations') && d.defaults.stations) selected = new Set(d.defaults.stations);
     selected = new Set([...selected].filter(s => known.has(s)));
+    AREAS = d.areas || [];
+    renderRegionOptions(); renderRegions();
+    $('region').disabled = false;
+    // regions set in config.json (first visit only)
+    if (!localStorage.getItem('sc.regions') && d.defaults.regions) {
+      for (const w of d.defaults.regions) {
+        const a = AREAS.find(a => a.slug === w || a.name.toLowerCase() === String(w).toLowerCase());
+        if (a) { $('region').value = a.kind + '/' + a.slug; await addRegion($('region').value); }
+      }
+    }
     $('title').value = localStorage.getItem('sc.title') ?? d.defaults.title ?? '';
     $('artist').value = localStorage.getItem('sc.artist') ?? d.defaults.artist ?? '';
     renderButton();
@@ -197,25 +288,76 @@ $('form').onsubmit = async e => {
   e.preventDefault();
   openDD(false);
   const days = +$('days').value;
-  if (days > 0 && selected.size === 0) {
-    return showError('Choose some stations from the dropdown to search history. Searching every station takes several minutes. You can still use "Right now only" with all stations.');
-  }
-  if (days > 0 && selected.size > 60) {
-    return showError(`Pick 60 stations or fewer to search history (${selected.size} picked).`);
+  const n = selected.size || ALL.length;
+  if (days > 0 && n * days > MAX_PAGES) {
+    return showError(`That search is too big: ${n} stations × ${days} days would take about ${mmss(n * days * SECS_PER_PAGE)}. ` +
+      `For ${days} day${days > 1 ? 's' : ''}, pick up to ${Math.floor(MAX_PAGES / days)} stations, or search fewer days.`);
   }
   $('go').disabled = true; $('go').textContent = 'Checking…';
   $('results').hidden = false;
-  const pages = selected.size * days;
-  $('results').innerHTML = `<p class="status">Checking${pages ? `, about ${Math.max(2, Math.ceil(pages / 8))} seconds` : ''}…</p>`;
+  showProgress(days);
+  $('results').scrollIntoView({behavior: 'smooth', block: 'nearest'});
   try {
     const r = await fetch('/api/check', {method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({title: $('title').value, artist: $('artist').value, stations: [...selected], days})});
-    const d = await r.json();
+    let d = await r.json();
     if (!r.ok) throw new Error(d.error);
-    render(d, days);
-  } catch (err) { showError(err.message); }
+    const job = d.job;
+    while (d.state !== 'done') {
+      if (d.state === 'error') throw new Error(d.error);
+      updateProgress(d);
+      await new Promise(res => setTimeout(res, 1000));
+      const pr = await fetch('/api/job/' + job);
+      d = await pr.json();
+      if (!pr.ok) throw new Error(d.error);
+    }
+    stopCountdown();
+    render(d.result, days);
+  } catch (err) { stopCountdown(); showError(err.message); }
   finally { $('go').disabled = false; $('go').textContent = 'Check'; }
 };
+
+// ---- countdown: the server says how long is left about once a second, and the clock ticks smoothly in between
+let tick = null, deadline = 0;
+
+function showProgress(days) {
+  if (days === 0) {
+    $('results').innerHTML = '<p class="status">Checking what every station is playing right now…</p>';
+    return;
+  }
+  $('results').innerHTML = `
+    <div class="progress" role="status" aria-live="polite">
+      <div class="countdown"><span id="cd-time">–:––</span> <small id="cd-label">estimating…</small></div>
+      <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="cd-barwrap"><div id="cd-bar"></div></div>
+      <div class="progress-meta"><span id="cd-step">Starting…</span><span id="cd-found"></span></div>
+    </div>`;
+}
+
+function updateProgress(d) {
+  if (!$('cd-time')) return;   // "right now only" search: no countdown needed
+  const fresh = Date.now() + d.seconds_left * 1000;
+  // Ignore small wobbles so the clock counts down steadily instead of jumping around.
+  if (!deadline || Math.abs(fresh - deadline) > 4000) deadline = fresh;
+  if (!tick) tick = setInterval(drawClock, 250);
+  drawClock();
+  const pct = d.total ? Math.round(100 * d.done / d.total) : 0;
+  $('cd-bar').style.width = pct + '%';
+  $('cd-barwrap').setAttribute('aria-valuenow', pct);
+  $('cd-step').textContent =
+    d.state === 'queued' ? 'Waiting for another search to finish…' :
+    d.phase === 'now' ? 'Checking what is playing right now…' :
+    `Searching history: ${d.done} of ${d.total} pages (${pct}%)`;
+  $('cd-found').innerHTML = d.found ? `<strong>${d.found} play${d.found > 1 ? 's' : ''} found so far</strong>` : '';
+}
+
+function drawClock() {
+  if (!$('cd-time')) return stopCountdown();
+  const left = (deadline - Date.now()) / 1000;
+  $('cd-time').textContent = mmss(left);
+  $('cd-label').textContent = left > 0.5 ? 'left' : 'almost done…';
+}
+
+function stopCountdown() { clearInterval(tick); tick = null; deadline = 0; }
 
 function render(d, days) {
   let h = '';
