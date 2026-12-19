@@ -4,11 +4,14 @@ Run:  python3 song_checker.py serve      (then open http://localhost:8000)
 
 The page can't read radio-biz.uk directly from the browser (the site doesn't
 allow other sites to read its data), so this small server does the fetching.
-It only listens on your own computer (127.0.0.1).
+Locally it only listens on your own computer (127.0.0.1). On Render it uses the
+PORT the host gives it; set APP_PASSWORD there to require a password.
 """
 
 from __future__ import annotations
 
+import base64
+import hmac
 import json
 import os
 import threading
@@ -21,6 +24,10 @@ import song_checker as sc
 HERE = os.path.dirname(os.path.abspath(__file__))
 _cache: dict = {"stations": None, "at": 0.0}
 _lock = threading.Lock()
+# Limit how many checks run at once, so a busy (public) server stays polite to radio-biz.uk.
+_busy = threading.BoundedSemaphore(int(os.environ.get("MAX_CONCURRENT_CHECKS", "3")))
+# Optional password: set APP_PASSWORD (e.g. on Render) to keep strangers out.
+PASSWORD = os.environ.get("APP_PASSWORD", "")
 
 
 def stations() -> dict[str, str]:
@@ -80,7 +87,31 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, code: int, obj):
         self._send(code, json.dumps(obj).encode(), "application/json")
 
+    def _authorised(self) -> bool:
+        if not PASSWORD:
+            return True
+        header = self.headers.get("Authorization", "")
+        if header.startswith("Basic "):
+            try:
+                _, _, given = base64.b64decode(header[6:]).decode().partition(":")
+                if hmac.compare_digest(given.encode(), PASSWORD.encode()):
+                    return True
+            except ValueError:
+                pass
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Song checker"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
+
+    def do_HEAD(self):
+        self._send(200, b"", "text/plain")
+
     def do_GET(self):
+        if self.path == "/healthz":
+            return self._send(200, b"ok", "text/plain")
+        if not self._authorised():
+            return
         if self.path in ("/", "/index.html"):
             with open(os.path.join(HERE, "index.html"), "rb") as f:
                 self._send(200, f.read(), "text/html; charset=utf-8")
@@ -97,15 +128,21 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"Not found", "text/plain")
 
     def do_POST(self):
+        if not self._authorised():
+            return
         if self.path != "/api/check":
             return self._send(404, b"Not found", "text/plain")
+        if not _busy.acquire(timeout=60):
+            return self._json(503, {"error": "The checker is busy right now. Try again in a minute."})
         try:
-            n = int(self.headers.get("Content-Length") or 0)
+            n = min(int(self.headers.get("Content-Length") or 0), 100_000)
             self._json(200, check(json.loads(self.rfile.read(n) or b"{}")))
         except ValueError as e:
             self._json(400, {"error": str(e)})
         except Exception as e:
             self._json(502, {"error": f"Problem talking to radio-biz.uk: {e}"})
+        finally:
+            _busy.release()
 
     def log_message(self, *a):  # keep the terminal quiet
         pass
@@ -113,9 +150,14 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(args, cfg: dict) -> int:
     Handler.cfg = cfg
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    url = f"http://localhost:{args.port}"
-    print(f"Song checker is running at {url}  (Ctrl+C to stop)")
+    # On Render (and similar hosts) the PORT variable is set and we must listen on all interfaces.
+    port = int(os.environ.get("PORT") or args.port)
+    host = args.host or ("0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
+    server = ThreadingHTTPServer((host, port), Handler)
+    url = f"http://localhost:{port}"
+    print(f"Song checker is running at {url} (listening on {host}:{port}). Ctrl+C to stop.", flush=True)
+    if os.environ.get("PORT"):
+        args.no_browser = True
     if not args.no_browser:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     try:

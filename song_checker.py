@@ -337,6 +337,7 @@ def main() -> int:
     sv = sub.add_parser("serve", help="open the web page with a station dropdown")
     sv.add_argument("--port", type=int, default=8000)
     sv.add_argument("--no-browser", action="store_true", help="don't open a browser tab")
+    sv.add_argument("--host", help="address to listen on (default 127.0.0.1, or 0.0.0.0 when PORT is set)")
     args = p.parse_args()
 
     if args.cmd == "stations":

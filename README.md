@@ -18,6 +18,24 @@ dropdown, choose how far back to search, and press **Check**. Your choices are s
 - **History** (today, 2 days or 7 days) searches each chosen station's history.
   A handful of stations over 7 days takes about 10 seconds. Up to 60 stations can be picked.
 
+## Hosting on Render
+
+The repo includes a `render.yaml`, so Render can set everything up for you:
+
+1. Sign in at [render.com](https://render.com) and connect your GitHub account.
+2. Click **New → Blueprint**, pick this repository, and choose the branch.
+3. Render asks for `APP_PASSWORD`. Type a password to keep the page private, or leave it
+   blank to make it public. When you open the site, the browser asks for a username
+   (anything works) and that password.
+4. Click **Apply**. After a minute you get a link like `https://song-checker-xxxx.onrender.com`.
+
+To set it up by hand instead, create a **Web Service** with build command `true` and
+start command `python3 song_checker.py serve`.
+
+On the free plan the site sleeps after 15 minutes without visitors. The first visit after
+that takes about 30–60 seconds to wake it. `watch` mode doesn't run on Render: the web page
+only checks when you press the button.
+
 ## Command line
 
 ```bash

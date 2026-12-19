@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: song-checker
+    runtime: python
+    plan: free
+    buildCommand: "true"
+    startCommand: python3 song_checker.py serve
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: APP_PASSWORD
+        sync: false   # Render asks you to type a password when you create the service (leave blank for none)
