@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Song checker</title>
+<style>
+  :root {
+    --bg: #f6f4f1; --card: #fff; --ink: #1d1b19; --muted: #6b6560; --line: #e4dfd9;
+    --accent: #c2410c; --accent-soft: #fff1e8; --ok: #15803d; --ok-soft: #ecfdf3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161514; --card: #211f1d; --ink: #f2efeb; --muted: #a39d96; --line: #36322e;
+            --accent: #fb923c; --accent-soft: #3a2417; --ok: #4ade80; --ok-soft: #14291c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 20px 60px; }
+  h1 { font-size: 26px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px; margin-bottom: 18px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 560px) { .row { grid-template-columns: 1fr; } }
+  label { display: block; font-weight: 600; font-size: 13px; margin-bottom: 6px; }
+  .hint { font-weight: 400; color: var(--muted); }
+  input[type=text], select { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px;
+    background: var(--bg); color: var(--ink); font: inherit; }
+  input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .field { margin-bottom: 14px; }
+
+  /* station dropdown */
+  .dd { position: relative; }
+  .dd-btn { width: 100%; text-align: left; padding: 10px 36px 10px 12px; border: 1px solid var(--line); border-radius: 9px;
+    background: var(--bg); color: var(--ink); font: inherit; cursor: pointer; position: relative; }
+  .dd-btn::after { content: "▾"; position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: var(--muted); }
+  .dd-panel { position: absolute; z-index: 10; left: 0; right: 0; top: calc(100% + 6px); background: var(--card);
+    border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 30px rgba(0,0,0,.15); padding: 10px; }
+  .dd-panel[hidden] { display: none; }
+  .dd-tools { display: flex; gap: 8px; margin: 8px 0; flex-wrap: wrap; }
+  .dd-list { max-height: 300px; overflow: auto; border-top: 1px solid var(--line); padding-top: 6px; }
+  .dd-list label { display: flex; align-items: center; gap: 8px; font-weight: 400; font-size: 14px; padding: 5px 6px;
+    border-radius: 6px; margin: 0; cursor: pointer; }
+  .dd-list label:hover { background: var(--accent-soft); }
+  .dd-empty { color: var(--muted); padding: 8px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .chip { background: var(--accent-soft); color: var(--ink); border-radius: 999px; padding: 3px 4px 3px 10px; font-size: 13px;
+    display: inline-flex; align-items: center; gap: 4px; }
+  .chip button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 15px; line-height: 1; padding: 0 4px; }
+  .link { background: none; border: 0; color: var(--accent); cursor: pointer; font: inherit; font-size: 13px; padding: 2px 4px; }
+
+  .go { width: 100%; padding: 12px; border: 0; border-radius: 10px; background: var(--accent); color: #fff;
+    font: inherit; font-weight: 700; font-size: 16px; cursor: pointer; }
+  .go:disabled { opacity: .6; cursor: progress; }
+
+  .status { color: var(--muted); margin: 0 0 12px; }
+  .error { color: var(--accent); font-weight: 600; }
+  .banner { border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; font-weight: 600; }
+  .banner.yes { background: var(--ok-soft); color: var(--ok); }
+  .banner.no { background: var(--bg); color: var(--muted); border: 1px solid var(--line); }
+  h2 { font-size: 16px; margin: 18px 0 8px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  tr.hit td { background: var(--ok-soft); font-weight: 600; }
+  td a { color: inherit; }
+  .muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Is her song on the radio?</h1>
+  <p class="sub">Checks the “now playing” info and 7-day play history of UK stations on radio-biz.uk.</p>
+
+  <form class="card" id="form">
+    <div class="row">
+      <div class="field">
+        <label for="title">Song title</label>
+        <input type="text" id="title" required autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="artist">Artist <span class="hint">(optional)</span></label>
+        <input type="text" id="artist" autocomplete="off">
+      </div>
+    </div>
+
+    <div class="field">
+      <label id="st-label">Stations <span class="hint">(pick a few for a fast history search)</span></label>
+      <div class="dd" id="dd">
+        <button type="button" class="dd-btn" id="dd-btn" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="st-label dd-btn">Loading stations…</button>
+        <div class="dd-panel" id="dd-panel" hidden>
+          <input type="text" id="dd-search" placeholder="Search stations, e.g. capital, kiss, bbc…" aria-label="Search stations">
+          <div class="dd-tools">
+            <button type="button" class="link" id="dd-all-shown">Select all shown</button>
+            <button type="button" class="link" id="dd-clear">Clear selection</button>
+            <span class="muted" id="dd-count"></span>
+          </div>
+          <div class="dd-list" id="dd-list" role="listbox" aria-multiselectable="true"></div>
+        </div>
+      </div>
+      <div class="chips" id="chips"></div>
+    </div>
+
+    <div class="field">
+      <label for="days">Search</label>
+      <select id="days">
+        <option value="0">Right now only (fast, works with all stations)</option>
+        <option value="1">Right now + today's history</option>
+        <option value="2">Right now + last 2 days</option>
+        <option value="7" selected>Right now + last 7 days</option>
+      </select>
+    </div>
+
+    <button class="go" id="go" type="submit">Check</button>
+  </form>
+
+  <section class="card" id="results" hidden></section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let ALL = [];
+let selected = new Set(JSON.parse(localStorage.getItem('sc.stations') || '[]'));
+
+function fmt(v) {
+  const d = typeof v === 'number' ? new Date(v * 1000) : new Date(v);
+  return isNaN(d) ? String(v) : d.toLocaleString(undefined, {weekday:'short', day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'});
+}
+function save() { localStorage.setItem('sc.stations', JSON.stringify([...selected])); }
+
+function renderButton() {
+  const n = selected.size;
+  $('dd-btn').textContent = n === 0 ? `All ${ALL.length} stations (choose some for history search)` :
+    n === 1 ? ALL.find(s => selected.has(s.slug))?.name || '1 station' : `${n} stations selected`;
+  $('chips').innerHTML = ALL.filter(s => selected.has(s.slug)).map(s =>
+    `<span class="chip">${esc(s.name)}<button type="button" data-rm="${esc(s.slug)}" aria-label="Remove ${esc(s.name)}">×</button></span>`).join('');
+  $('dd-count').textContent = n ? `${n} selected` : '';
+}
+
+function shown() {
+  const q = $('dd-search').value.trim().toLowerCase();
+  return q ? ALL.filter(s => s.name.toLowerCase().includes(q) || s.slug.includes(q)) : ALL;
+}
+
+function renderList() {
+  const list = shown();
+  const top = list.slice(0, 400);
+  $('dd-list').innerHTML = top.length ? top.map(s =>
+    `<label><input type="checkbox" value="${esc(s.slug)}" ${selected.has(s.slug) ? 'checked' : ''}> ${esc(s.name)}</label>`
+  ).join('') + (list.length > top.length ? `<div class="dd-empty">…and ${list.length - top.length} more. Type to narrow down.</div>` : '')
+    : '<div class="dd-empty">No stations match.</div>';
+}
+
+function openDD(open) {
+  $('dd-panel').hidden = !open;
+  $('dd-btn').setAttribute('aria-expanded', open);
+  if (open) { renderList(); $('dd-search').focus(); }
+}
+
+$('dd-btn').onclick = () => openDD($('dd-panel').hidden);
+document.addEventListener('click', e => { if (!$('dd').contains(e.target)) openDD(false); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') openDD(false); });
+$('dd-search').oninput = renderList;
+$('dd-list').onchange = e => {
+  const cb = e.target; if (!cb.value) return;
+  cb.checked ? selected.add(cb.value) : selected.delete(cb.value);
+  save(); renderButton();
+};
+$('dd-all-shown').onclick = () => { shown().forEach(s => selected.add(s.slug)); save(); renderButton(); renderList(); };
+$('dd-clear').onclick = () => { selected.clear(); save(); renderButton(); renderList(); };
+$('chips').onclick = e => { const s = e.target.dataset.rm; if (s) { selected.delete(s); save(); renderButton(); renderList(); } };
+['title', 'artist'].forEach(k => $(k).addEventListener('input', () => localStorage.setItem('sc.' + k, $(k).value)));
+
+async function init() {
+  try {
+    const r = await fetch('/api/stations'); const d = await r.json();
+    if (!r.ok) throw new Error(d.error);
+    ALL = d.stations;
+    const known = new Set(ALL.map(s => s.slug));
+    if (!localStorage.getItem('sc.stations') && d.defaults.stations) selected = new Set(d.defaults.stations);
+    selected = new Set([...selected].filter(s => known.has(s)));
+    $('title').value = localStorage.getItem('sc.title') ?? d.defaults.title ?? '';
+    $('artist').value = localStorage.getItem('sc.artist') ?? d.defaults.artist ?? '';
+    renderButton();
+  } catch (e) {
+    $('dd-btn').textContent = 'Could not load stations';
+    showError(e.message);
+  }
+}
+
+function showError(msg) {
+  $('results').hidden = false;
+  $('results').innerHTML = `<p class="error">${esc(msg)}</p>`;
+}
+
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  openDD(false);
+  const days = +$('days').value;
+  if (days > 0 && selected.size === 0) {
+    return showError('Choose some stations from the dropdown to search history. Searching every station takes several minutes. You can still use "Right now only" with all stations.');
+  }
+  if (days > 0 && selected.size > 60) {
+    return showError(`Pick 60 stations or fewer to search history (${selected.size} picked).`);
+  }
+  $('go').disabled = true; $('go').textContent = 'Checking…';
+  $('results').hidden = false;
+  const pages = selected.size * days;
+  $('results').innerHTML = `<p class="status">Checking${pages ? `, about ${Math.max(2, Math.ceil(pages / 8))} seconds` : ''}…</p>`;
+  try {
+    const r = await fetch('/api/check', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({title: $('title').value, artist: $('artist').value, stations: [...selected], days})});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error);
+    render(d, days);
+  } catch (err) { showError(err.message); }
+  finally { $('go').disabled = false; $('go').textContent = 'Check'; }
+};
+
+function render(d, days) {
+  let h = '';
+  h += d.on_air.length
+    ? `<div class="banner yes">🎉 On air right now on ${d.on_air.length} station${d.on_air.length > 1 ? 's' : ''}!</div>`
+    : `<div class="banner no">Not playing on any of the ${d.checked} station${d.checked > 1 ? 's' : ''} right now.</div>`;
+
+  if (days > 0) {
+    h += `<h2>Plays in the last ${days} day${days > 1 ? 's' : ''} (${d.plays.length})</h2>`;
+    h += d.plays.length
+      ? `<table><thead><tr><th>When</th><th>Station</th><th>What they showed</th></tr></thead><tbody>${
+          d.plays.map(p => `<tr><td>${esc(fmt(p.played_at_utc))}</td><td><a href="${esc(p.link)}" target="_blank" rel="noopener">${esc(p.station)}</a></td><td>${esc(p.now_playing)}</td></tr>`).join('')
+        }</tbody></table>`
+      : `<p class="muted">No plays found in the history of the selected stations.</p>`;
+  }
+
+  if (d.now_playing.length) {
+    h += `<h2>Playing now on your stations</h2><table><thead><tr><th>Station</th><th>Now playing</th></tr></thead><tbody>${
+      d.now_playing.map(r => `<tr class="${r.match ? 'hit' : ''}"><td><a href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.station)}</a></td><td>${esc(r.text)}</td></tr>`).join('')
+    }</tbody></table>`;
+  } else if (d.on_air.length) {
+    h += `<table><thead><tr><th>Station</th><th>Now playing</th></tr></thead><tbody>${
+      d.on_air.map(r => `<tr class="hit"><td><a href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.station)}</a></td><td>${esc(r.text)}</td></tr>`).join('')
+    }</tbody></table>`;
+  }
+  const silent = d.checked - d.reporting;
+  h += `<p class="muted" style="margin-top:14px">Checked ${d.checked} station${d.checked > 1 ? 's' : ''} in ${d.seconds}s.${
+    silent ? ` ${silent === 1 ? "1 of them doesn't" : silent + " of them don't"} publish what they're playing, so ${silent === 1 ? "it can't" : "they can't"} be checked.` : ''}</p>`;
+  $('results').innerHTML = h;
+}
+
+init();
+</script>
+</body>
+</html>
