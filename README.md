@@ -27,6 +27,20 @@ Choose how far back to search and press **Check**. Your choices are saved for ne
   every station for today only. Hosts can change the limit with `MAX_HISTORY_PAGES`
   (default 1500 pages).
 
+### Top 10 charts
+
+Below the song finder, **Top 10 charts** shows the most-played songs on a station, worked out
+from its play history (today, 2 days or 7 days). It starts on Downtown Radio, but you can type
+any station, or tick "Use my selected stations" to chart a whole region.
+
+- **Top 10 songs** and **🎄 Top 10 Christmas songs** buttons, plus a **Not Christmas** tab,
+  which is handy in December when Christmas songs take over.
+- **Find where else this is playing** copies a song into the song finder.
+
+Christmas songs are recognised from their titles (keywords like "Christmas", "Santa" or "snow",
+plus a list of classics such as "Stay Another Day" and "2000 Miles"), so the odd song may
+land in the wrong list. The lists are in `charts.py` if you want to add to them.
+
 ## Hosting on Render
 
 The repo includes a `render.yaml`, so Render can set everything up for you:
@@ -59,6 +73,10 @@ python3 song_checker.py history --title "Song Title" --region "kent,glasgow" --d
 
 # Every station's history (about 15–20 minutes for 7 days)
 python3 song_checker.py history --title "Song Title" --days 7 --csv plays.csv
+
+# Top 10 songs on a station (or --region), optionally Christmas songs only
+python3 song_checker.py top --stations "downtown radio" --days 7
+python3 song_checker.py top --stations "downtown radio" --christmas
 
 # Keep checking every 3 minutes and log each play to plays.csv
 python3 song_checker.py watch --title "Song Title" --artist "Artist"

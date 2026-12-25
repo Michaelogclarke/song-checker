@@ -20,6 +20,7 @@ import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import charts
 import song_checker as sc
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -121,10 +122,57 @@ def run_check(req: dict, job: dict) -> dict:
     }
 
 
+# ---- charts (top 10 songs / Christmas songs)
+_chart_cache: dict[tuple, tuple[float, list[dict]]] = {}
+
+
+def prepare_chart(body: dict) -> dict:
+    all_st = stations()
+    chosen = [s for s in body.get("stations") or [] if s in all_st]
+    if not chosen:
+        raise ValueError("Choose a station (or some stations) for the chart.")
+    days = max(1, min(int(body.get("days") or 7), 8))
+    if len(chosen) * days > MAX_PAGES:
+        raise ValueError(f"That chart is too big ({len(chosen)} stations × {days} days). "
+                         f"For {days} day(s), pick up to {MAX_PAGES // days} stations, or fewer days.")
+    limit = max(5, min(int(body.get("limit") or 10), 50))
+    return {"run": run_chart, "chosen": chosen, "picked": {s: all_st[s] for s in chosen},
+            "days": days, "limit": limit}
+
+
+def run_chart(req: dict, job: dict) -> dict:
+    """Read every play on the chosen stations, then rank songs three ways at once."""
+    started = time.time()
+    key = (tuple(sorted(req["chosen"])), req["days"])
+    hit = _chart_cache.get(key)
+    if hit and time.time() - hit[0] < 600:  # history barely changes in 10 minutes
+        entries = hit[1]
+        job.update(done=job["total"], phase="history")
+    else:
+        job.update(phase="history", history_started=time.time())
+
+        def progress(done, total, found):
+            job.update(done=done, total=total, found=found)
+
+        entries = sc.search_history(lambda text: True, req["picked"], req["chosen"], req["days"],
+                                    workers=WORKERS, on_progress=progress)
+        for old in [k for k, v in _chart_cache.items() if time.time() - v[0] > 600]:
+            del _chart_cache[old]
+        _chart_cache[key] = (time.time(), entries)
+    return {
+        "stations": [req["picked"][s] for s in req["chosen"]],
+        "days": req["days"],
+        "charts": {mode: charts.build_chart(entries, mode, req["limit"])
+                   for mode in ("all", "christmas", "no-christmas")},
+        "seconds": round(time.time() - started, 1),
+    }
+
+
 def start_job(req: dict) -> str:
     job_id = secrets.token_urlsafe(9)
     pages = len(req["chosen"]) * req["days"]
     job = {"state": "queued", "phase": "queued", "done": 0, "total": pages, "found": 0,
+           "kind": "chart" if req.get("run") is run_chart else "check",
            "created": time.time(), "history_started": None, "result": None, "error": None}
     with _jobs_lock:
         for old in [k for k, j in _jobs.items() if time.time() - j["created"] > 900]:
@@ -137,7 +185,7 @@ def start_job(req: dict) -> str:
             return
         try:
             job.update(state="running")
-            job["result"] = run_check(req, job)
+            job["result"] = req.get("run", run_check)(req, job)
             job["state"] = "done"
         except Exception as e:
             job.update(state="error", error=f"Problem talking to radio-biz.uk: {e}")
@@ -159,8 +207,8 @@ def job_status(job: dict) -> dict:
         # Early pages are noisy, so trust the measured speed more as the search goes on.
         trust = min(1.0, job["done"] / max(1, 0.3 * job["total"]))
         rate = trust * measured + (1 - trust) * guess
-    # +3s for the "right now" scan at the start, if it hasn't happened yet
-    extra = 3 if job["phase"] in ("queued", "now") else 0
+    # +3s for the "right now" scan at the start of a song check, if it hasn't happened yet
+    extra = 3 if job["phase"] in ("queued", "now") and job.get("kind") != "chart" else 0
     out["seconds_left"] = round(remaining_pages * rate + extra, 1) if job["state"] != "done" else 0
     if job["state"] == "done":
         out["result"] = job["result"]
@@ -245,11 +293,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._authorised():
             return
-        if self.path != "/api/check":
+        handlers = {"/api/check": prepare, "/api/chart": prepare_chart}
+        if self.path not in handlers:
             return self._send(404, b"Not found", "text/plain")
         try:
             n = min(int(self.headers.get("Content-Length") or 0), 100_000)
-            req = prepare(json.loads(self.rfile.read(n) or b"{}"))
+            req = handlers[self.path](json.loads(self.rfile.read(n) or b"{}"))
         except ValueError as e:
             return self._json(400, {"error": str(e)})
         except Exception as e:

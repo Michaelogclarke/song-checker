@@ -11,11 +11,13 @@ Commands:
   serve    Open a web page with a station dropdown (easiest way to use it).
   stations List every station and its slug.
   regions  List regions and towns for --region.
+  top      Top 10 most-played songs on some stations (--christmas for Christmas songs).
 
 Examples:
   python3 song_checker.py serve
   python3 song_checker.py history --title "Song" --stations "capital,heart london" --days 7
   python3 song_checker.py history --title "Song" --region "kent,sussex" --days 7
+  python3 song_checker.py top --stations "downtown radio" --christmas
   python3 song_checker.py now --title "Song Title" --artist "Artist Name"
   python3 song_checker.py history --title "Song Title" --days 7
   python3 song_checker.py watch --title "Song Title" --interval 5
@@ -348,6 +350,23 @@ def cmd_history(args, matcher, stations) -> int:
     return 0
 
 
+def cmd_top(args, matcher, stations) -> int:
+    import charts  # imported here: charts.py itself imports from this file
+    mode = "christmas" if args.christmas else "no-christmas" if args.no_christmas else "all"
+    entries = search_history(lambda text: True, stations, list(stations), args.days, args.workers, progress=True)
+    c = charts.build_chart(entries, mode, args.limit)
+    label = {"all": "songs", "christmas": "Christmas songs", "no-christmas": "songs (not Christmas)"}[mode]
+    where = next(iter(stations.values())) if len(stations) == 1 else f"{len(stations)} stations"
+    print(f"\nTop {args.limit} {label} on {where}, last {args.days} day(s): "
+          f"{c['total_plays']} plays, {c['different_songs']} songs, {c['christmas_share']}% Christmas\n")
+    if not c["songs"]:
+        print("No songs found.")
+        return 1
+    for s in c["songs"]:
+        print(f"{s['rank']:>3}. {s['plays']:>4} plays  {s['title']} — {s['artist']}")
+    return 0
+
+
 def cmd_watch(args, matcher, stations) -> int:
     seen: set[tuple[str, int]] = set()
     print(f"Watching {len(stations)} stations every {args.interval} min. "
@@ -411,6 +430,12 @@ def main() -> int:
     w = sub.add_parser("watch", parents=[common], help="keep checking and log plays to a CSV")
     w.add_argument("--interval", type=float, default=3, help="minutes between checks (default 3)")
     w.add_argument("--csv", default="plays.csv", help="log file (default plays.csv)")
+    t = sub.add_parser("top", parents=[common], help="top 10 most-played songs on some stations")
+    t.add_argument("--days", type=int, default=7, help="days of history, 1-8 (default 7)")
+    t.add_argument("--limit", type=int, default=10, help="how many songs (default 10)")
+    t.add_argument("--christmas", action="store_true", help="Christmas songs only")
+    t.add_argument("--no-christmas", action="store_true", help="leave Christmas songs out")
+    t.add_argument("--workers", type=int, default=6, help="parallel requests (default 6)")
     sub.add_parser("stations", help="list every station and its slug")
     sub.add_parser("regions", help="list regions and towns you can use with --region")
     sv = sub.add_parser("serve", help="open the web page with a station dropdown")
@@ -426,6 +451,11 @@ def main() -> int:
     if args.cmd == "serve":
         from web import serve
         return serve(args, cfg)
+    if args.cmd == "top":
+        if not getattr(args, "stations", None) and not getattr(args, "region", None):
+            p.error('top needs --stations or --region, e.g. --stations "downtown radio"')
+        all_stations, areas = load_catalogue()
+        return cmd_top(args, None, pick_stations(args, all_stations, areas))
     if not args.title:
         p.error("give --title \"Song Title\" (and ideally --artist), or put them in config.json")
     matcher = Matcher(args.title, args.artist)

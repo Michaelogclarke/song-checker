@@ -75,6 +75,40 @@
   .go:disabled { opacity: .6; cursor: progress; }
 
   .status { color: var(--muted); margin: 0 0 12px; }
+
+  /* charts */
+  .card-title { font-size: 20px; margin: 0 0 2px; }
+  .card-sub { margin: 0 0 16px; }
+  .check { display: flex; align-items: center; gap: 8px; font-weight: 400; font-size: 14px; margin: 8px 0 0; cursor: pointer; }
+  .chart-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 560px) { .chart-buttons { grid-template-columns: 1fr; } }
+  .chart-go { padding: 12px; border-radius: 10px; border: 1px solid var(--accent); background: var(--card); color: var(--accent);
+    font: inherit; font-weight: 700; cursor: pointer; }
+  .chart-go.xmas { border-color: #15803d; color: #15803d; }
+  @media (prefers-color-scheme: dark) { .chart-go.xmas { border-color: var(--ok); color: var(--ok); } }
+  .chart-go:hover { background: var(--accent-soft); }
+  .chart-go.xmas:hover { background: var(--ok-soft); }
+  .chart-go:disabled { opacity: .6; cursor: progress; }
+  #chart-results { margin-top: 20px; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; }
+  .tab { border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 999px; padding: 6px 14px;
+    font: inherit; font-size: 14px; cursor: pointer; }
+  .tab[aria-selected="true"] { background: var(--ink); color: var(--card); border-color: var(--ink); }
+  .chart-head { color: var(--muted); font-size: 14px; margin: 0 0 10px; }
+  ol.chart { list-style: none; margin: 0; padding: 0; }
+  ol.chart li { display: grid; grid-template-columns: 34px 1fr auto; gap: 4px 12px; align-items: center;
+    padding: 10px 4px; border-bottom: 1px solid var(--line); }
+  ol.chart .rank { font-size: 22px; font-weight: 800; color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }
+  ol.chart li:nth-child(-n+3) .rank { color: var(--accent); }
+  ol.chart .song { min-width: 0; }
+  ol.chart .t { font-weight: 700; }
+  ol.chart .a { color: var(--muted); font-size: 14px; }
+  ol.chart .plays { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  ol.chart .plays small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
+  ol.chart .meter { grid-column: 2 / 4; height: 6px; background: var(--bg); border-radius: 999px; overflow: hidden; }
+  ol.chart .meter > div { height: 100%; background: var(--accent); border-radius: 999px; }
+  ol.chart .xmas .meter > div { background: var(--ok); }
+  ol.chart .find { grid-column: 2 / 4; justify-self: start; padding: 0; }
   .progress { padding: 4px 0; }
   .countdown { font-size: 40px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.1; }
   .countdown small { font-size: 15px; font-weight: 500; color: var(--muted); letter-spacing: 0; margin-left: 6px; }
@@ -155,6 +189,33 @@
   </form>
 
   <section class="card" id="results" hidden></section>
+
+  <section class="card charts" aria-labelledby="charts-h">
+    <h2 id="charts-h" class="card-title">Top 10 charts</h2>
+    <p class="muted card-sub">The most-played songs on a station, worked out from its play history.</p>
+    <div class="row">
+      <div class="field">
+        <label for="chart-station">Station</label>
+        <input type="text" id="chart-station" list="chart-station-list" autocomplete="off" value="Downtown Radio"
+               placeholder="Type a station name">
+        <datalist id="chart-station-list"></datalist>
+        <label class="check"><input type="checkbox" id="chart-use-selected"> <span>Use my selected stations instead <span class="muted" id="chart-sel-count"></span></span></label>
+      </div>
+      <div class="field">
+        <label for="chart-days">Period</label>
+        <select id="chart-days">
+          <option value="1">Today</option>
+          <option value="2">Last 2 days</option>
+          <option value="7" selected>Last 7 days</option>
+        </select>
+      </div>
+    </div>
+    <div class="chart-buttons">
+      <button type="button" class="chart-go" data-mode="all">Top 10 songs</button>
+      <button type="button" class="chart-go xmas" data-mode="christmas">🎄 Top 10 Christmas songs</button>
+    </div>
+    <div id="chart-results" hidden></div>
+  </section>
 </main>
 
 <script>
@@ -272,6 +333,7 @@ function renderButton() {
     (picked.length > 12 ? `<button type="button" class="link" data-toggle-chips>${showAllChips ? 'Show fewer' : `+${picked.length - 12} more`}</button>` : '');
   $('dd-count').textContent = n ? `${n} selected` : '';
   renderEstimate();
+  if ($('chart-sel-count')) renderChartSel();
 }
 
 function renderEstimate() {
@@ -355,6 +417,9 @@ async function init() {
         if (a) await addRegion(a.kind + '/' + a.slug);
       }
     }
+    $('chart-station-list').innerHTML = ALL.map(s => `<option value="${esc(s.name)}">`).join('');
+    $('chart-station').value = localStorage.getItem('sc.chartStation') || 'Downtown Radio';
+    renderChartSel();
     $('title').value = localStorage.getItem('sc.title') ?? d.defaults.title ?? '';
     $('artist').value = localStorage.getItem('sc.artist') ?? d.defaults.artist ?? '';
     renderButton();
@@ -378,13 +443,30 @@ $('form').onsubmit = async e => {
     return showError(`That search is too big: ${n} stations × ${days} days would take about ${mmss(n * days * SECS_PER_PAGE)}. ` +
       `For ${days} day${days > 1 ? 's' : ''}, pick up to ${Math.floor(MAX_PAGES / days)} stations, or search fewer days.`);
   }
-  $('go').disabled = true; $('go').textContent = 'Checking…';
+  if (busy) return;
+  setBusy(true); $('go').textContent = 'Checking…';
   $('results').hidden = false;
-  showProgress(days);
+  progressKind = 'check';
+  showProgress(days, $('results'));
   $('results').scrollIntoView({behavior: 'smooth', block: 'nearest'});
   try {
-    const r = await fetch('/api/check', {method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({title: $('title').value, artist: $('artist').value, stations: [...selected], days})});
+    const result = await runJob('/api/check',
+      {title: $('title').value, artist: $('artist').value, stations: [...selected], days});
+    render(result, days);
+  } catch (err) { showError(err.message); }
+  finally { setBusy(false); $('go').textContent = 'Check'; }
+};
+
+// One search at a time: both the song check and the charts share the countdown.
+let busy = false, progressKind = 'check';
+function setBusy(on) {
+  busy = on;
+  document.querySelectorAll('.go, .chart-go').forEach(b => b.disabled = on);
+}
+
+async function runJob(url, body) {
+  try {
+    const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
     let d = await r.json();
     if (!r.ok) throw new Error(d.error);
     const job = d.job;
@@ -396,21 +478,19 @@ $('form').onsubmit = async e => {
       d = await pr.json();
       if (!pr.ok) throw new Error(d.error);
     }
-    stopCountdown();
-    render(d.result, days);
-  } catch (err) { stopCountdown(); showError(err.message); }
-  finally { $('go').disabled = false; $('go').textContent = 'Check'; }
-};
+    return d.result;
+  } finally { stopCountdown(); }
+}
 
 // ---- countdown: the server says how long is left about once a second, and the clock ticks smoothly in between
 let tick = null, deadline = 0;
 
-function showProgress(days) {
+function showProgress(days, box) {
   if (days === 0) {
-    $('results').innerHTML = '<p class="status">Checking what every station is playing right now…</p>';
+    box.innerHTML = '<p class="status">Checking what every station is playing right now…</p>';
     return;
   }
-  $('results').innerHTML = `
+  box.innerHTML = `
     <div class="progress" role="status" aria-live="polite">
       <div class="countdown"><span id="cd-time">–:––</span> <small id="cd-label">estimating…</small></div>
       <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="cd-barwrap"><div id="cd-bar"></div></div>
@@ -431,8 +511,11 @@ function updateProgress(d) {
   $('cd-step').textContent =
     d.state === 'queued' ? 'Waiting for another search to finish…' :
     d.phase === 'now' ? 'Checking what is playing right now…' :
+    progressKind === 'chart' ? `Reading play history: ${d.done} of ${d.total} pages (${pct}%)` :
     `Searching history: ${d.done} of ${d.total} pages (${pct}%)`;
-  $('cd-found').innerHTML = d.found ? `<strong>${d.found} play${d.found > 1 ? 's' : ''} found so far</strong>` : '';
+  $('cd-found').innerHTML = !d.found ? '' : progressKind === 'chart'
+    ? `${d.found.toLocaleString()} plays read`
+    : `<strong>${d.found} play${d.found > 1 ? 's' : ''} found so far</strong>`;
 }
 
 function drawClock() {
@@ -443,6 +526,90 @@ function drawClock() {
 }
 
 function stopCountdown() { clearInterval(tick); tick = null; deadline = 0; }
+
+// ---- charts
+const CHART_TABS = [['all', 'All songs'], ['christmas', '🎄 Christmas'], ['no-christmas', 'Not Christmas']];
+let lastChart = null;
+
+function chartStations() {
+  if ($('chart-use-selected').checked) return [...selected];
+  const typed = $('chart-station').value.trim().toLowerCase();
+  const st = ALL.find(s => s.name.toLowerCase() === typed) || ALL.find(s => s.slug === typed) ||
+             ALL.find(s => s.name.toLowerCase().includes(typed));
+  return st ? [st.slug] : [];
+}
+
+function renderChartSel() {
+  $('chart-sel-count').textContent = selected.size ? `(${selected.size})` : '(none picked yet)';
+  $('chart-station').disabled = $('chart-use-selected').checked;
+}
+
+async function runChart(mode) {
+  if (busy) return;
+  const box = $('chart-results');
+  box.hidden = false;
+  const slugs = chartStations(), days = +$('chart-days').value;
+  if (!slugs.length) {
+    box.innerHTML = `<p class="error">${$('chart-use-selected').checked
+      ? 'Pick some stations or regions above first.' : 'No station matches that name. Start typing and pick one from the list.'}</p>`;
+    return;
+  }
+  if (slugs.length * days > MAX_PAGES) {
+    box.innerHTML = `<p class="error">That's too many stations for ${days} day${days > 1 ? 's' : ''}. Pick up to ${Math.floor(MAX_PAGES / days)}, or a shorter period.</p>`;
+    return;
+  }
+  setBusy(true); progressKind = 'chart';
+  showProgress(days, box);
+  box.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+  try {
+    lastChart = await runJob('/api/chart', {stations: slugs, days, limit: 10});
+    renderChart(mode);
+  } catch (err) { box.innerHTML = `<p class="error">${esc(err.message)}</p>`; }
+  finally { setBusy(false); }
+}
+
+function renderChart(mode) {
+  const d = lastChart, c = d.charts[mode], box = $('chart-results');
+  const where = d.stations.length === 1 ? d.stations[0] : `${d.stations.length} stations`;
+  const period = d.days === 1 ? 'today' : `over the last ${d.days} days`;
+  const top = c.songs[0]?.plays || 1;
+  let h = `<div class="tabs" role="tablist" aria-label="Chart type">${CHART_TABS.map(([m, label]) =>
+    `<button type="button" class="tab" role="tab" data-chart="${m}" aria-selected="${m === mode}">${label}</button>`).join('')}</div>`;
+  h += `<p class="chart-head">${mode === 'christmas' ? 'Top 10 Christmas songs' : mode === 'no-christmas' ? 'Top 10 songs that aren\'t Christmas songs' : 'Top 10 songs'}
+    on <strong>${esc(where)}</strong> ${period}. ${c.total_plays.toLocaleString()} plays of ${c.different_songs} different songs;
+    ${c.christmas_share}% of plays were Christmas songs.</p>`;
+  if (!c.songs.length) {
+    h += `<p class="muted">No ${mode === 'christmas' ? 'Christmas ' : ''}songs found in the play history ${period}.
+      Some stations don't publish what they play.</p>`;
+  } else {
+    h += `<ol class="chart">${c.songs.map(s => {
+      const multi = s.stations.length > 1 ? `<small>on ${s.stations.length} stations</small>` : `<small>last ${esc(fmt(s.last_played))}</small>`;
+      return `<li class="${s.christmas ? 'xmas' : ''}">
+        <span class="rank">${s.rank}</span>
+        <span class="song"><span class="t">${esc(s.title)}</span><br><span class="a">${esc(s.artist)}</span></span>
+        <span class="plays">${s.plays} play${s.plays > 1 ? 's' : ''}${multi}</span>
+        <span class="meter" aria-hidden="true"><div style="width:${Math.max(4, Math.round(100 * s.plays / top))}%"></div></span>
+        <button type="button" class="link find" data-title="${esc(s.title)}" data-artist="${esc(s.artist)}">Find where else this is playing ↑</button>
+      </li>`;
+    }).join('')}</ol>`;
+  }
+  h += `<p class="muted" style="margin-top:12px;font-size:13px">Christmas songs are spotted from their titles, so the odd one may land in the wrong list.</p>`;
+  box.innerHTML = h;
+}
+
+$('chart-results').addEventListener('click', e => {
+  const tab = e.target.closest('[data-chart]');
+  if (tab && lastChart) return renderChart(tab.dataset.chart);
+  const find = e.target.closest('.find');
+  if (find) {
+    $('title').value = find.dataset.title; $('artist').value = find.dataset.artist;
+    localStorage.setItem('sc.title', find.dataset.title); localStorage.setItem('sc.artist', find.dataset.artist);
+    $('form').scrollIntoView({behavior: 'smooth'}); $('title').focus({preventScroll: true});
+  }
+});
+document.querySelectorAll('.chart-go').forEach(b => b.onclick = () => runChart(b.dataset.mode));
+$('chart-use-selected').onchange = renderChartSel;
+$('chart-station').addEventListener('change', () => localStorage.setItem('sc.chartStation', $('chart-station').value));
 
 function render(d, days) {
   let h = '';
