@@ -37,9 +37,16 @@ any station, or tick "Use my selected stations" to chart a whole region.
   which is handy in December when Christmas songs take over.
 - **Find where else this is playing** copies a song into the song finder.
 
-Christmas songs are recognised from their titles (keywords like "Christmas", "Santa" or "snow",
-plus a list of classics such as "Stay Another Day" and "2000 Miles"), so the odd song may
-land in the wrong list. The lists are in `charts.py` if you want to add to them.
+Christmas songs are recognised from their titles in two ways:
+
+- **Keywords** such as "Christmas", "Santa", "snow" or "mistletoe".
+- **A list of 100 known Christmas songs** whose titles don't give them away, such as
+  "Stay Another Day", "2000 Miles", "Fairytale Of New York" and "Walking In The Air".
+  Some entries only count for one artist, because the title is also an everyday song:
+  Frankie Goes To Hollywood's "The Power Of Love" counts, but Celine Dion's doesn't.
+
+The odd song may still land in the wrong list. Both lists are in `charts.py`
+(`KNOWN_CHRISTMAS_SONGS`, one song per line, `Title | Artist` to limit it to one artist).
 
 ## Hosting on Render
 

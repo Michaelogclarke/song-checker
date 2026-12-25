@@ -25,75 +25,126 @@ CHRISTMAS_WORDS = re.compile(
     r"december|wrapped in|under the tree|kris kringle|st nick|saint nick|angels we have heard)\b"
 )
 
-# Well-known Christmas songs whose titles don't contain a Christmas word.
-CHRISTMAS_TITLES = {norm(t) for t in """
-Stay Another Day
+# 100 well-known Christmas songs whose titles don't contain a Christmas word, so the keywords above
+# would miss them. "Title | Artist" means only that artist's song counts: other songs with the
+# same title (Cher's "Believe", Celine Dion's "The Power Of Love") are played all year.
+KNOWN_CHRISTMAS_SONGS = """
 2000 Miles
-One More Sleep
-My Only Wish
-My Only Wish (This Year)
-Stop The Cavalry
-Time For Change
-One I've Been Missing
-Saviour's Day
-Fairytale Of New York
-Walking In The Air
-Underneath The Tree
-Under The Tree
-Baby It's Cold Outside
-Sleigh Ride
-It's The Most Wonderful Time Of The Year
-Most Wonderful Time Of The Year
+A Child Is Born
 A Spaceman Came Travelling
-Mary's Boy Child
-Mary's Boy Child Oh My Lord
-Little Saint Nick
-Do You Hear What I Hear
-Peace On Earth
-In The Bleak Midwinter
-A Winter's Tale
-December Will Be Magic Again
-When A Child Is Born
-Pipes Of Peace
-Wonderful Dream
-A Wonderful Dream
-Cold December Night
-Dominick The Donkey
-Dominick The Italian Christmas Donkey
-Buy Me Presents
-This Time Of Year
-Grown-Up Christmas List
-The Little Drummer Boy
-Sweater Weather Christmas
-Must Be Santa
-Wrapped In Red
-What If
-Two Front Teeth
-Do They Know
-Snow Is Falling
-White Winter Hymnal
-Lonely Pup
+Adeste Fideles
+Angels From The Realms Of Glory
+Baby It's Cold Outside
+Believe | Josh Groban
+Better Days | Goo Goo Dolls
+Breath Of Heaven
+Bring A Torch Jeanette Isabella
+Candlelight Carol
+Candy Cane Lane
+Children Go Where I Send Thee
+Count Your Blessings Instead Of Sheep
 Coventry Carol
-Away In A Manger
-Hark The Herald Angels Sing
-O Little Town Of Bethlehem
-Once In Royal David's City
-God Rest Ye Merry Gentlemen
-Good King Wenceslas
-The Holly And The Ivy
+Dance Of The Sugar Plum Fairy
+Do You Hear What I Hear
+Dominick The Donkey
+Don't Let The Bells End
+Fairytale Of New York
 Gabriel's Message
-Last Christmas
-Snowman
-Cozy Little Christmas
-River
-Shake Up Christmas
-Christmas Lights
-Happy Xmas
+Gloucestershire Wassail
+Go Tell It On The Mountain
+Happy Holiday
+Here We Come A-Wassailing
+Ho Ho Ho
+Home For The Holidays
+Huron Carol
+I Saw Three Ships
+I'll Be Home | Meghan Trainor
+Il Est Ne
+In The Bleak Midwinter
+Infant Holy Infant Lowly
+It Came Upon The Midnight Clear
+Jesus Christ The Apple Tree
+Keeping The Dream Alive
+Let There Be Peace On Earth
+Light Of The Stable
+Linus And Lucy
+Little Donkey
+Little Town | Cliff Richard
+Lo How A Rose E'er Blooming
+Lonely Pup
+Mary Did You Know
+Mary Had A Baby
+Mary's Boy Child
+Masters In This Hall
 Mele Kalikimaka
-Ave Maria
-Auld Lang Syne
-""".strip().splitlines()} - {norm("River"), norm("Ave Maria"), norm("Auld Lang Syne")}
-# (River, Ave Maria and Auld Lang Syne are left out on purpose: they're played all year.)
+My Only Wish
+O Come O Come Emmanuel
+O Tannenbaum
+Of The Father's Love Begotten
+Once In Royal David's City
+One I've Been Missing
+One More Sleep
+Past Three O'Clock
+Patapan
+Peace On Earth
+Personent Hodie
+Pipes Of Peace
+Pretty Paper
+Ring Out Solstice Bells
+Rise Up Shepherd And Follow
+River | Ellie Goulding
+River | Joni Mitchell
+Saviour's Day
+Shepherd's Pipe Carol
+Silver And Gold
+Silver Bells
+Somewhere In My Memory
+Stay Another Day
+Star Carol
+Stille Nacht
+Stop The Cavalry
+Sussex Carol
+Sweet Little Jesus Boy
+The Angel Gabriel
+The Boar's Head Carol
+The Cherry Tree Carol
+The Chipmunk Song
+The Man With All The Toys
+The Most Wonderful Day Of The Year
+The Power Of Love | Frankie Goes To Hollywood
+The Power Of Love | Gabrielle Aplin
+The Season's Upon Us
+This One's For The Children | New Kids On The Block
+Time For Change
+Tomorrow Shall Be My Dancing Day
+Underneath The Tree
+Unto Us A Child Is Born
+Up On The Housetop
+Walking In The Air
+We Three Kings
+Wexford Carol
+What Child Is This
+What If | Kate Winslet
+When A Child Is Born
+While Shepherds Watched Their Flocks
+Wonderful Dream
+You're A Mean One Mr Grinch
+
+""".strip().splitlines()
+
+def _title_key(title: str) -> str:
+    """Normalised title without a leading "A" or "The" ("A Wonderful Dream" = "Wonderful Dream")."""
+    return re.sub(r"^(a|the) ", "", norm(title))
+
+
+CHRISTMAS_TITLES: set[str] = set()                   # any artist
+CHRISTMAS_BY_ARTIST: dict[str, set[str]] = {}        # title -> artists it counts for
+for _line in KNOWN_CHRISTMAS_SONGS:
+    _title, _, _artist = (p.strip() for p in _line.partition("|"))
+    if _artist:
+        CHRISTMAS_BY_ARTIST.setdefault(_title_key(_title), set()).add(norm(_artist))
+    else:
+        CHRISTMAS_TITLES.add(_title_key(_title))
 
 
 # Songs that match a winter word but are played all year round.
@@ -116,12 +167,16 @@ Kiss Me Through The Phone
 
 def is_christmas(artist: str, title: str) -> bool:
     t = norm(title)
-    base = norm(re.sub(r"\s*[\(\[,].*$", "", title))  # without "(Remastered)", "[Live]", ", 1963…"
+    base = norm(re.sub(r"\s*[\(\[,/].*$", "", title))  # without "(Remastered)", "[Live]", ", 1963…", "/ Oh My Lord"
     if t in NOT_CHRISTMAS_TITLES or base in NOT_CHRISTMAS_TITLES:
         return False
-    if t in CHRISTMAS_TITLES or base in CHRISTMAS_TITLES:
+    keys = (_title_key(title), _title_key(re.sub(r"\s*[\(\[,/].*$", "", title)))
+    if any(k in CHRISTMAS_TITLES for k in keys):
         return True
     a = norm(artist)
+    for title_key in keys:
+        if any(who in a for who in CHRISTMAS_BY_ARTIST.get(title_key, ())):
+            return True
     return bool(CHRISTMAS_WORDS.search(t)) or "christmas" in a or "xmas" in a
 
 
