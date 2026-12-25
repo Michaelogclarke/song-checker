@@ -109,6 +109,23 @@
   ol.chart .meter > div { height: 100%; background: var(--accent); border-radius: 999px; }
   ol.chart .xmas .meter > div { background: var(--ok); }
   ol.chart .find { grid-column: 2 / 4; justify-self: start; padding: 0; }
+  ol.chart.long li { grid-template-columns: 30px 1fr auto; padding: 5px 4px 6px; gap: 3px 10px; }
+  ol.chart.long .rank { font-size: 14px; }
+  ol.chart.long .song { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px; }
+  ol.chart.long .find.t { border: 0; background: none; padding: 0; font: inherit; font-weight: 700; color: var(--ink);
+    cursor: pointer; text-align: left; }
+  ol.chart.long .find.t:hover { color: var(--accent); text-decoration: underline; }
+  ol.chart.long .a { font-size: 13px; }
+  ol.chart.long .a::before { content: " · "; }
+  ol.chart.long .plays { font-size: 14px; }
+  ol.chart.long .plays small { display: inline; margin-left: 6px; }
+  ol.chart.long .meter { height: 3px; }
+  .chart-legend { font-size: 13px; margin: -4px 0 8px; }
+  @media (max-width: 560px) {
+    ol.chart.long .song { white-space: normal; overflow: visible; }
+    ol.chart.long .a { display: block; }
+    ol.chart.long .a::before { content: none; }
+  }
   .progress { padding: 4px 0; }
   .countdown { font-size: 40px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.1; }
   .countdown small { font-size: 15px; font-weight: 500; color: var(--muted); letter-spacing: 0; margin-left: 6px; }
@@ -191,7 +208,7 @@
   <section class="card" id="results" hidden></section>
 
   <section class="card charts" aria-labelledby="charts-h">
-    <h2 id="charts-h" class="card-title">Top 10 charts</h2>
+    <h2 id="charts-h" class="card-title">Top charts</h2>
     <p class="muted card-sub">The most-played songs on a station, worked out from its play history.</p>
     <div class="row">
       <div class="field">
@@ -211,8 +228,10 @@
       </div>
     </div>
     <div class="chart-buttons">
-      <button type="button" class="chart-go" data-mode="all">Top 10 songs</button>
-      <button type="button" class="chart-go xmas" data-mode="christmas">🎄 Top 10 Christmas songs</button>
+      <button type="button" class="chart-go" data-mode="all" data-limit="10">Top 10 songs</button>
+      <button type="button" class="chart-go xmas" data-mode="christmas" data-limit="10">🎄 Top 10 Christmas songs</button>
+      <button type="button" class="chart-go" data-mode="all" data-limit="100">Top 100 songs</button>
+      <button type="button" class="chart-go xmas" data-mode="christmas" data-limit="100">🎄 Top 100 Christmas songs</button>
     </div>
     <div id="chart-results" hidden></div>
   </section>
@@ -544,7 +563,7 @@ function renderChartSel() {
   $('chart-station').disabled = $('chart-use-selected').checked;
 }
 
-async function runChart(mode) {
+async function runChart(mode, limit = 10) {
   if (busy) return;
   const box = $('chart-results');
   box.hidden = false;
@@ -562,7 +581,7 @@ async function runChart(mode) {
   showProgress(days, box);
   box.scrollIntoView({behavior: 'smooth', block: 'nearest'});
   try {
-    lastChart = await runJob('/api/chart', {stations: slugs, days, limit: 10});
+    lastChart = await runJob('/api/chart', {stations: slugs, days, limit});
     renderChart(mode);
   } catch (err) { box.innerHTML = `<p class="error">${esc(err.message)}</p>`; }
   finally { setBusy(false); }
@@ -573,23 +592,38 @@ function renderChart(mode) {
   const where = d.stations.length === 1 ? d.stations[0] : `${d.stations.length} stations`;
   const period = d.days === 1 ? 'today' : `over the last ${d.days} days`;
   const top = c.songs[0]?.plays || 1;
+  const limit = d.limit || 10, long = limit > 10;
+  const kind = mode === 'christmas' ? 'Christmas songs' : mode === 'no-christmas' ? "songs that aren't Christmas songs" : 'songs';
+  const shortBy = c.songs.length && c.songs.length < limit
+    ? ` Only ${c.songs.length} different ${mode === 'christmas' ? 'Christmas ' : ''}songs were played, so the list stops there.` : '';
   let h = `<div class="tabs" role="tablist" aria-label="Chart type">${CHART_TABS.map(([m, label]) =>
     `<button type="button" class="tab" role="tab" data-chart="${m}" aria-selected="${m === mode}">${label}</button>`).join('')}</div>`;
-  h += `<p class="chart-head">${mode === 'christmas' ? 'Top 10 Christmas songs' : mode === 'no-christmas' ? 'Top 10 songs that aren\'t Christmas songs' : 'Top 10 songs'}
+  h += `<p class="chart-head">Top ${limit} ${kind}
     on <strong>${esc(where)}</strong> ${period}. ${c.total_plays.toLocaleString()} plays of ${c.different_songs} different songs;
-    ${c.christmas_share}% of plays were Christmas songs.</p>`;
+    ${c.christmas_share}% of plays were Christmas songs.${shortBy}</p>`;
   if (!c.songs.length) {
     h += `<p class="muted">No ${mode === 'christmas' ? 'Christmas ' : ''}songs found in the play history ${period}.
       Some stations don't publish what they play.</p>`;
   } else {
-    h += `<ol class="chart">${c.songs.map(s => {
+    if (long) h += `<p class="muted chart-legend">Number = plays. Tap a song title to see where else it's playing.</p>`;
+    h += `<ol class="chart${long ? ' long' : ''}">${c.songs.map(s => {
+      const data = `data-title="${esc(s.title)}" data-artist="${esc(s.artist)}"`;
+      const meter = `<span class="meter" aria-hidden="true"><div style="width:${Math.max(4, Math.round(100 * s.plays / top))}%"></div></span>`;
+      if (long) {  // one compact line per song; tap the title to look it up
+        return `<li class="${s.christmas ? 'xmas' : ''}">
+          <span class="rank">${s.rank}</span>
+          <span class="song"><button type="button" class="find t" ${data} title="Find where else this is playing">${esc(s.title)}</button><span class="a">${esc(s.artist)}</span></span>
+          <span class="plays">${s.plays}${s.stations.length > 1 ? `<small>${s.stations.length} stations</small>` : ''}</span>
+          ${meter}
+        </li>`;
+      }
       const multi = s.stations.length > 1 ? `<small>on ${s.stations.length} stations</small>` : `<small>last ${esc(fmt(s.last_played))}</small>`;
       return `<li class="${s.christmas ? 'xmas' : ''}">
         <span class="rank">${s.rank}</span>
         <span class="song"><span class="t">${esc(s.title)}</span><br><span class="a">${esc(s.artist)}</span></span>
         <span class="plays">${s.plays} play${s.plays > 1 ? 's' : ''}${multi}</span>
-        <span class="meter" aria-hidden="true"><div style="width:${Math.max(4, Math.round(100 * s.plays / top))}%"></div></span>
-        <button type="button" class="link find" data-title="${esc(s.title)}" data-artist="${esc(s.artist)}">Find where else this is playing ↑</button>
+        ${meter}
+        <button type="button" class="link find" ${data}>Find where else this is playing ↑</button>
       </li>`;
     }).join('')}</ol>`;
   }
@@ -607,7 +641,7 @@ $('chart-results').addEventListener('click', e => {
     $('form').scrollIntoView({behavior: 'smooth'}); $('title').focus({preventScroll: true});
   }
 });
-document.querySelectorAll('.chart-go').forEach(b => b.onclick = () => runChart(b.dataset.mode));
+document.querySelectorAll('.chart-go').forEach(b => b.onclick = () => runChart(b.dataset.mode, +b.dataset.limit));
 $('chart-use-selected').onchange = renderChartSel;
 $('chart-station').addEventListener('change', () => localStorage.setItem('sc.chartStation', $('chart-station').value));
 

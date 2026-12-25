@@ -122,7 +122,7 @@ def run_check(req: dict, job: dict) -> dict:
     }
 
 
-# ---- charts (top 10 songs / Christmas songs)
+# ---- charts (top 10 / top 100 songs and Christmas songs)
 _chart_cache: dict[tuple, tuple[float, list[dict]]] = {}
 
 
@@ -135,7 +135,7 @@ def prepare_chart(body: dict) -> dict:
     if len(chosen) * days > MAX_PAGES:
         raise ValueError(f"That chart is too big ({len(chosen)} stations × {days} days). "
                          f"For {days} day(s), pick up to {MAX_PAGES // days} stations, or fewer days.")
-    limit = max(5, min(int(body.get("limit") or 10), 50))
+    limit = max(5, min(int(body.get("limit") or 10), 100))
     return {"run": run_chart, "chosen": chosen, "picked": {s: all_st[s] for s in chosen},
             "days": days, "limit": limit}
 
@@ -162,6 +162,7 @@ def run_chart(req: dict, job: dict) -> dict:
     return {
         "stations": [req["picked"][s] for s in req["chosen"]],
         "days": req["days"],
+        "limit": req["limit"],
         "charts": {mode: charts.build_chart(entries, mode, req["limit"])
                    for mode in ("all", "christmas", "no-christmas")},
         "seconds": round(time.time() - started, 1),
